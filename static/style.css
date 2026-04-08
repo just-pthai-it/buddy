@@ -1,0 +1,121 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  background: linear-gradient(135deg, #f7f3e8, #e5eff3);
+  color: #1f2937;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  gap: 16px;
+  height: 100vh;
+  padding: 16px;
+}
+
+.panel {
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 12px;
+  padding: 16px;
+  overflow: auto;
+}
+
+h1 {
+  margin-top: 0;
+  margin-bottom: 8px;
+  font-size: 22px;
+}
+
+h2 {
+  margin: 16px 0 8px;
+  font-size: 16px;
+}
+
+#ingest-form input,
+#message {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+button {
+  border: none;
+  border-radius: 8px;
+  background: #0f766e;
+  color: #fff;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #115e59;
+}
+
+.chat-log {
+  height: calc(100vh - 140px);
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 12px;
+  background: #f9fafb;
+}
+
+.chat-form {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+}
+
+.chat-form input {
+  flex: 1;
+  padding: 10px;
+}
+
+.msg {
+  margin-bottom: 12px;
+}
+
+.msg .role {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.citations {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.citations a {
+  color: #0f766e;
+  text-decoration: none;
+}
+
+.trace {
+  margin-top: 6px;
+  color: #6b7280;
+  font-size: 12px;
+}
+
+pre {
+  white-space: pre-wrap;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+
+  .chat-log {
+    height: 60vh;
+  }
+}

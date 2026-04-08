@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VNA Multi-Agent POC</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <main class="layout">
+      <section class="panel left">
+        <h1>VNA Multi-Agent Chatbot</h1>
+        <p>Gemini + Qdrant + Cohere Rerank</p>
+
+        <form id="ingest-form">
+          <h2>Ingest PDF</h2>
+          <input id="pdf-files" type="file" accept=".pdf" multiple />
+          <button type="submit">Upload & Index</button>
+          <pre id="ingest-result"></pre>
+        </form>
+      </section>
+
+      <section class="panel right">
+        <div id="chat-log" class="chat-log"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="message" type="text" placeholder="Nhap cau hoi..." />
+          <button type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

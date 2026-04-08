@@ -1,0 +1,33 @@
+name: vna_multi_agent_poc
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    container_name: vna-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+
+  vna-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vna-app
+    depends_on:
+      - qdrant
+    env_file:
+      - .env
+    environment:
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - DATA_DIR=/app/data
+    stdin_open: true
+    tty: true
+    ports:
+      - "8000:8000"
+    command: ["vna-web"]
+
+volumes:
+  qdrant_storage:

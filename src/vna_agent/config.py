@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    gemini_api_key: str
+    gemini_chat_model: str
+    gemini_embedding_model: str
+    gemini_vision_model: str
+    cohere_api_key: str
+    cohere_rerank_model: str
+    qdrant_host: str
+    qdrant_port: int
+    qdrant_https: bool
+    qdrant_collection: str
+    qdrant_recreate_collection: bool
+    embedding_dim: int
+    chunk_size: int
+    chunk_overlap: int
+    top_k_dense: int
+    top_k_bm25: int
+    top_k_rrf: int
+    top_k_rerank: int
+    rrf_k: int
+    data_dir: Path
+    uploads_dir: Path
+    index_cache_path: Path
+    agent_verbose: bool
+
+    @classmethod
+    def from_env(cls) -> "AppConfig":
+        data_dir = Path(os.getenv("DATA_DIR", "data")).resolve()
+        uploads_dir = Path(os.getenv("UPLOADS_DIR", str(data_dir / "uploads"))).resolve()
+        index_cache_path = Path(
+            os.getenv("INDEX_CACHE_PATH", str(data_dir / "index" / "chunks_cache.json"))
+        ).resolve()
+
+        return cls(
+            gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+            gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash"),
+            gemini_embedding_model=os.getenv("GEMINI_EMBED_MODEL", "models/gemini-embedding-001"),
+            gemini_vision_model=os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash"),
+            cohere_api_key=os.getenv("COHERE_API_KEY", "").strip(),
+            cohere_rerank_model=os.getenv("COHERE_RERANK_MODEL", "rerank-v3.5"),
+            qdrant_host=os.getenv("QDRANT_HOST", "localhost"),
+            qdrant_port=int(os.getenv("QDRANT_PORT", "6333")),
+            qdrant_https=os.getenv("QDRANT_HTTPS", "false").lower() == "true",
+            qdrant_collection=os.getenv("QDRANT_COLLECTION", "vna_internal_docs"),
+            qdrant_recreate_collection=os.getenv("QDRANT_RECREATE_COLLECTION", "false").lower()
+            == "true",
+            embedding_dim=int(os.getenv("EMBEDDING_DIM", "768")),
+            chunk_size=int(os.getenv("CHUNK_SIZE", "800")),
+            chunk_overlap=int(os.getenv("CHUNK_OVERLAP", "120")),
+            top_k_dense=int(os.getenv("TOP_K_DENSE", "6")),
+            top_k_bm25=int(os.getenv("TOP_K_BM25", "6")),
+            top_k_rrf=int(os.getenv("TOP_K_RRF", "6")),
+            top_k_rerank=int(os.getenv("TOP_K_RERANK", "3")),
+            rrf_k=int(os.getenv("RRF_K", "60")),
+            data_dir=data_dir,
+            uploads_dir=uploads_dir,
+            index_cache_path=index_cache_path,
+            agent_verbose=os.getenv("AGENT_VERBOSE", "false").lower() == "true",
+        )
+
+    def ensure_paths(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.uploads_dir.mkdir(parents=True, exist_ok=True)
+        self.index_cache_path.parent.mkdir(parents=True, exist_ok=True)
