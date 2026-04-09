@@ -2,6 +2,8 @@
 
 This document describes the end-to-end runtime flow from PDF upload to grounded answer generation.
 
+If you want a simpler, non-technical version, see [docs/FLOW_HUMAN.md](docs/FLOW_HUMAN.md).
+
 ## 1) Components and responsibilities
 
 - `api.py`
@@ -9,8 +11,8 @@ This document describes the end-to-end runtime flow from PDF upload to grounded 
 - `service.py`
   - Builds all services once (`build_services`) and wires dependencies.
   - Handles ingest orchestration (`ingest_files`).
-- `ingestion.py` (`MarkerIngestionService`)
-  - Marker-first PDF parsing.
+- `ingestion.py` (Datalab-backed ingestion service)
+  - Datalab Marker API PDF parsing.
   - Block parsing, image/chart enrichment, chunking.
 - `vector_store.py` (`QdrantVectorStore`)
   - Collection create/recreate, dense upsert/search.
@@ -24,6 +26,8 @@ This document describes the end-to-end runtime flow from PDF upload to grounded 
 1. First request hits API.
 2. `get_services()` calls `build_services()` if singleton not initialized.
 3. `AppConfig.from_env()` loads env config.
+   - required for end-to-end run: `GEMINI_API_KEY`, `DATALAB_API_KEY`
+   - advanced tuning keys are optional (`DATALAB_*`, retrieval knobs, chunk knobs)
 4. `GeminiService` validates `GEMINI_API_KEY`.
 5. `QdrantVectorStore.ensure_collection()` creates collection if missing.
 6. `DocumentRAGAgent` loads `INDEX_CACHE_PATH` for BM25 corpus.
@@ -42,8 +46,8 @@ Flow per batch:
    - `UPLOADS_DIR/<timestamp>/file.pdf`
 2. `AppServices.ingest_files(pdf_paths)` is called.
 3. For each PDF:
-   - `_run_marker(...)` executes `marker_single`.
-   - Finds first generated `.md`.
+   - `_run_datalab_marker(...)` submits PDF to Datalab Marker API and polls completion.
+   - Persists returned markdown under `DATA_DIR/marker_output/<file-stem>/`.
    - `_parse_markdown_blocks(...)` creates block records:
      - `text`, `source_file`, `page`, `section`, `block_type`, `anchor`
    - `_enrich_image_blocks(...)`:
@@ -118,7 +122,7 @@ RAG sub-flow:
   - distance: cosine
 - Local files:
   - uploads: `UPLOADS_DIR`
-  - marker output: `DATA_DIR/marker_output`
+  - parsed markdown output: `DATA_DIR/marker_output`
   - chunk cache: `INDEX_CACHE_PATH`
 
 ## 7) Runtime modes in `pipeline_trace`
@@ -130,7 +134,8 @@ RAG sub-flow:
 ## 8) Failure points to watch
 
 - Missing `GEMINI_API_KEY` -> service initialization fails.
-- Missing `marker_single` -> ingest fails with marker CLI error.
+- Missing `DATALAB_API_KEY` -> ingest fails before parse.
+- Datalab API/network issues -> ingest fails with upstream HTTP/status error.
 - Invalid Qdrant host/port -> dense retrieval/upsert fails.
 - Empty index cache + empty collection -> likely `insufficient` evidence.
 - Gemini 429/quota: client retries with exponential backoff, then surfaces explicit rate-limit error.

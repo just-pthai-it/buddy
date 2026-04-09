@@ -14,7 +14,12 @@ class AppConfig:
     gemini_max_retries: int
     gemini_retry_base_seconds: float
     gemini_retry_max_seconds: float
-    marker_timeout_seconds: int
+    datalab_api_key: str
+    datalab_base_url: str
+    datalab_mode: str
+    datalab_poll_interval_seconds: float
+    datalab_max_polls: int
+    datalab_request_timeout_seconds: int
     cohere_api_key: str
     cohere_rerank_model: str
     qdrant_host: str
@@ -33,7 +38,6 @@ class AppConfig:
     data_dir: Path
     uploads_dir: Path
     index_cache_path: Path
-    agent_verbose: bool
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -51,7 +55,12 @@ class AppConfig:
             gemini_max_retries=int(os.getenv("GEMINI_MAX_RETRIES", "4")),
             gemini_retry_base_seconds=float(os.getenv("GEMINI_RETRY_BASE_SECONDS", "1.0")),
             gemini_retry_max_seconds=float(os.getenv("GEMINI_RETRY_MAX_SECONDS", "20.0")),
-            marker_timeout_seconds=int(os.getenv("MARKER_TIMEOUT_SECONDS", "1800")),
+            datalab_api_key=os.getenv("DATALAB_API_KEY", "").strip(),
+            datalab_base_url=os.getenv("DATALAB_BASE_URL", "https://www.datalab.to").strip(),
+            datalab_mode=os.getenv("DATALAB_MODE", "balanced").strip() or "balanced",
+            datalab_poll_interval_seconds=float(os.getenv("DATALAB_POLL_INTERVAL_SECONDS", "2.0")),
+            datalab_max_polls=int(os.getenv("DATALAB_MAX_POLLS", "600")),
+            datalab_request_timeout_seconds=int(os.getenv("DATALAB_REQUEST_TIMEOUT_SECONDS", "120")),
             cohere_api_key=os.getenv("COHERE_API_KEY", "").strip(),
             cohere_rerank_model=os.getenv("COHERE_RERANK_MODEL", "rerank-v3.5"),
             qdrant_host=os.getenv("QDRANT_HOST", "localhost"),
@@ -71,7 +80,6 @@ class AppConfig:
             data_dir=data_dir,
             uploads_dir=uploads_dir,
             index_cache_path=index_cache_path,
-            agent_verbose=os.getenv("AGENT_VERBOSE", "false").lower() == "true",
         )
 
     def ensure_paths(self) -> None:

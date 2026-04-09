@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
-import subprocess
-import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urljoin
 
 import fitz
+import requests
 
 from .config import AppConfig
 from .gemini_client import GeminiService
@@ -16,8 +18,9 @@ from .types import ChunkRecord
 IMAGE_PATTERN = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<path>[^)]+)\)")
 HEADER_PATTERN = re.compile(r"^(#{1,6})\s+(.*)$")
 PAGE_PATTERN = re.compile(r"page\s*[:#-]?\s*(\d+)", flags=re.IGNORECASE)
+SUCCESS_STATES = {"complete", "completed", "success", "succeeded", "done"}
+FAILED_STATES = {"failed", "error", "cancelled", "canceled"}
 logger = logging.getLogger("uvicorn.error")
-MARKER_LOCK = threading.Lock()
 
 
 @dataclass
@@ -43,18 +46,20 @@ class MarkerIngestionService:
         return chunks
 
     def _ingest_one(self, pdf_path: Path) -> list[ChunkRecord]:
+        if not self.config.datalab_api_key:
+            raise RuntimeError("Missing DATALAB_API_KEY. Set it in .env before ingest.")
         if pdf_path.suffix.lower() != ".pdf":
-            raise ValueError(f"Only PDF is supported in v1 marker pipeline: {pdf_path}")
+            raise ValueError(f"Only PDF is supported in v1 pipeline: {pdf_path}")
         if not pdf_path.exists():
             raise FileNotFoundError(f"PDF not found: {pdf_path}")
         _validate_pdf_file(pdf_path)
 
         marker_out = self.config.data_dir / "marker_output" / pdf_path.stem
         marker_out.mkdir(parents=True, exist_ok=True)
-        markdown_path = _run_marker(
-            pdf_path,
-            marker_out,
-            timeout_seconds=self.config.marker_timeout_seconds,
+        markdown_path = _run_datalab_marker(
+            pdf_path=pdf_path,
+            out_dir=marker_out,
+            config=self.config,
         )
         blocks = _parse_markdown_blocks(markdown_path, pdf_path.name)
         enriched = self._enrich_image_blocks(blocks, markdown_path.parent)
@@ -105,41 +110,105 @@ class MarkerIngestionService:
         return out
 
 
-def _run_marker(pdf_path: Path, out_dir: Path, timeout_seconds: int) -> Path:
-    candidates = [
-        ["marker_single", str(pdf_path), "--output_dir", str(out_dir), "--output_format", "markdown"],
-        ["marker_single", str(pdf_path), str(out_dir)],
-    ]
-    last_error = ""
-    for cmd in candidates:
-        try:
-            with MARKER_LOCK:
-                logger.info(
-                    "Marker command start: pdf=%s timeout=%ss cmd=%s",
-                    str(pdf_path),
-                    timeout_seconds,
-                    " ".join(cmd),
-                )
-                # Avoid capture_output so marker progress/errors are visible in container logs.
-                subprocess.run(cmd, check=True, timeout=timeout_seconds)
-            md_files = sorted(out_dir.rglob("*.md"))
-            if md_files:
-                logger.info("Marker command success: pdf=%s markdown=%s", str(pdf_path), str(md_files[0]))
-                return md_files[0]
-            logger.warning("Marker command finished but no markdown found: out_dir=%s", str(out_dir))
-        except subprocess.TimeoutExpired as exc:
-            logger.warning("Marker timeout: cmd=%s timeout=%ss", " ".join(cmd), timeout_seconds)
-            last_error = (
-                f"marker timeout after {timeout_seconds}s for file {pdf_path.name}. "
-                "Try a smaller PDF or increase MARKER_TIMEOUT_SECONDS."
-            )
-        except Exception as exc:
-            logger.warning("Marker command failed: cmd=%s error=%s", " ".join(cmd), str(exc))
-            last_error = str(exc)
-    raise RuntimeError(
-        "Marker parsing failed. Ensure marker-pdf is installed and CLI `marker_single` is available. "
-        f"Last error: {last_error}"
+def _run_datalab_marker(pdf_path: Path, out_dir: Path, config: AppConfig) -> Path:
+    base_url = config.datalab_base_url.rstrip("/")
+    submit_url = f"{base_url}/api/v1/marker"
+    headers = {"X-Api-Key": config.datalab_api_key}
+    data = {"output_format": "markdown", "mode": config.datalab_mode}
+
+    logger.info("Datalab marker submit: url=%s file=%s mode=%s", submit_url, pdf_path.name, config.datalab_mode)
+    with pdf_path.open("rb") as fp:
+        response = requests.post(
+            submit_url,
+            headers=headers,
+            data=data,
+            files={"file": (pdf_path.name, fp, "application/pdf")},
+            timeout=config.datalab_request_timeout_seconds,
+        )
+    _raise_for_http_error(response, "Datalab submit")
+    payload = response.json()
+
+    result_payload = _wait_for_datalab_result(
+        base_url=base_url,
+        submit_payload=payload,
+        headers=headers,
+        poll_interval=config.datalab_poll_interval_seconds,
+        max_polls=config.datalab_max_polls,
+        timeout_seconds=config.datalab_request_timeout_seconds,
     )
+    markdown = _extract_markdown(result_payload)
+    if not markdown.strip():
+        raise RuntimeError("Datalab marker returned empty markdown.")
+
+    markdown_path = out_dir / f"{pdf_path.stem}.md"
+    markdown_path.write_text(markdown, encoding="utf-8")
+    metadata_path = out_dir / f"{pdf_path.stem}.datalab.json"
+    metadata_path.write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    logger.info("Datalab marker success: file=%s markdown=%s", pdf_path.name, str(markdown_path))
+    return markdown_path
+
+
+def _wait_for_datalab_result(
+    base_url: str,
+    submit_payload: dict,
+    headers: dict[str, str],
+    poll_interval: float,
+    max_polls: int,
+    timeout_seconds: int,
+) -> dict:
+    status = str(submit_payload.get("status", "")).lower()
+    if status in SUCCESS_STATES:
+        return submit_payload
+    if status in FAILED_STATES:
+        raise RuntimeError(f"Datalab marker failed immediately: {submit_payload}")
+
+    check_url = submit_payload.get("request_check_url") or submit_payload.get("check_url")
+    request_id = submit_payload.get("request_id") or submit_payload.get("id")
+    if not check_url and request_id:
+        check_url = f"{base_url}/api/v1/marker/{request_id}"
+    if not check_url:
+        raise RuntimeError(f"Datalab response missing status endpoint: {submit_payload}")
+    if isinstance(check_url, str) and not check_url.startswith("http"):
+        check_url = urljoin(base_url + "/", check_url.lstrip("/"))
+
+    for attempt in range(1, max_polls + 1):
+        time.sleep(max(0.1, poll_interval))
+        poll = requests.get(check_url, headers=headers, timeout=timeout_seconds)
+        _raise_for_http_error(poll, f"Datalab poll attempt={attempt}")
+        payload = poll.json()
+        state = str(payload.get("status", "")).lower()
+        success = payload.get("success")
+        if state in SUCCESS_STATES or success is True:
+            return payload
+        if state in FAILED_STATES or success is False:
+            raise RuntimeError(f"Datalab marker failed: {payload}")
+
+    raise RuntimeError(
+        f"Datalab marker did not complete after {max_polls} polls. "
+        "Increase DATALAB_MAX_POLLS or DATALAB_POLL_INTERVAL_SECONDS."
+    )
+
+
+def _raise_for_http_error(response: requests.Response, phase: str) -> None:
+    if response.status_code < 400:
+        return
+    detail = response.text.strip()
+    if len(detail) > 500:
+        detail = detail[:500] + "...(truncated)"
+    raise RuntimeError(f"{phase} failed: HTTP {response.status_code}. {detail}")
+
+
+def _extract_markdown(payload: dict) -> str:
+    candidates = [
+        payload.get("markdown"),
+        payload.get("result", {}).get("markdown") if isinstance(payload.get("result"), dict) else None,
+        payload.get("output", {}).get("markdown") if isinstance(payload.get("output"), dict) else None,
+        payload.get("data", {}).get("markdown") if isinstance(payload.get("data"), dict) else None,
+    ]
+    for value in candidates:
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
 
 
 def _validate_pdf_file(pdf_path: Path) -> None:

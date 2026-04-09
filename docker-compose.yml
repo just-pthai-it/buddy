@@ -14,8 +14,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        PREFETCH_MARKER_MODELS: "true"
     container_name: vna-app
     depends_on:
       - qdrant

@@ -19,9 +19,9 @@ Retrieval strategy:
 4. Optional Cohere rerank (enabled when `COHERE_API_KEY` is set)
 5. Final Gemini answer constrained to retrieved context
 
-Ingestion strategy (Marker-first):
+Ingestion strategy (Datalab Marker API):
 
-1. Parse PDF with `marker_single` to Markdown blocks
+1. Parse PDF via Datalab Marker API (`/api/v1/marker`) to Markdown blocks
 2. Track metadata (`source_file`, `page`, `section`, `chunk_id`, `anchor`, `block_type`)
 3. Enrich image/chart blocks using Gemini vision summary
 4. Chunk text
@@ -35,7 +35,7 @@ For full internal flow, see [docs/FLOW.md](docs/FLOW.md).
 - `src/vna_agent/api.py`: FastAPI routes (`/`, `/chat`, `/ingest`, `/source/{chunk_id}`)
 - `src/vna_agent/orchestrator.py`: intent routing + session context
 - `src/vna_agent/rag_agent.py`: dense + BM25 + RRF + optional Cohere rerank
-- `src/vna_agent/ingestion.py`: marker-first PDF ingestion
+- `src/vna_agent/ingestion.py`: Datalab Marker API PDF ingestion
 - `src/vna_agent/vector_store.py`: Qdrant collection and search/upsert
 - `src/vna_agent/service.py`: dependency wiring and ingest orchestration
 - `templates/`, `static/`: Jinja UI and front-end scripts
@@ -44,8 +44,8 @@ For full internal flow, see [docs/FLOW.md](docs/FLOW.md).
 
 - Python `>=3.10`
 - Docker Desktop (for local Qdrant and/or app container)
-- Marker CLI available as `marker_single` (required for PDF ingestion; included in Docker image)
 - Gemini API key (`GEMINI_API_KEY`)
+- Datalab API key (`DATALAB_API_KEY`)
 - Cohere API key optional (`COHERE_API_KEY`)
 
 ## Environment setup
@@ -59,10 +59,12 @@ copy .env.example .env
 Required:
 
 - `GEMINI_API_KEY`
+- `DATALAB_API_KEY`
 
 Optional:
 
 - `COHERE_API_KEY` (if missing, pipeline falls back to `rrf_only`)
+- `DATALAB_BASE_URL` (default `https://www.datalab.to`; override for on-prem/self-hosted Datalab)
 
 Main runtime keys:
 
@@ -71,22 +73,18 @@ Main runtime keys:
 - `CHUNK_SIZE`, `CHUNK_OVERLAP`
 - `DATA_DIR`, `UPLOADS_DIR`, `INDEX_CACHE_PATH`
 - `GEMINI_MAX_RETRIES`, `GEMINI_RETRY_BASE_SECONDS`, `GEMINI_RETRY_MAX_SECONDS`
-- `MARKER_TIMEOUT_SECONDS`
+- `DATALAB_BASE_URL`, `DATALAB_MODE`
+- `DATALAB_POLL_INTERVAL_SECONDS`, `DATALAB_MAX_POLLS`, `DATALAB_REQUEST_TIMEOUT_SECONDS`
+
+Minimal quickstart config:
+
+- Set only `GEMINI_API_KEY` and `DATALAB_API_KEY`
+- Keep all other keys at defaults from `.env.example`
 
 ## Run with Docker (recommended)
 
 ```bash
 docker compose up --build
-```
-
-`docker-compose.yml` enables build-time Marker warmup (`PREFETCH_MARKER_MODELS=true`) so first ingest is faster.
-Tradeoff: image build is longer and resulting image is larger.
-
-Disable warmup for faster image build:
-
-```bash
-docker compose build --build-arg PREFETCH_MARKER_MODELS=false vna-app
-docker compose up -d
 ```
 
 Services:
@@ -143,9 +141,9 @@ Ingest result returns:
 
 Notes:
 
-- First Marker run in Docker can be slow because OCR/model assets may download.
 - Ingest progress/errors are written to container logs (`docker compose logs -f vna-app`).
 - If a file is not a valid PDF, ingest now returns HTTP `400` with a clear message (`Invalid or corrupted PDF file`).
+- Datalab parsing is remote; large files depend on network/API latency rather than local OCR memory.
 
 ## Chat usage
 
