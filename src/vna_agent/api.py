@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -57,6 +57,20 @@ class ChatRequest(BaseModel):
     message: str
 
 
+@app.middleware("http")
+async def ingest_request_logging(request: Request, call_next):
+    if request.url.path == "/ingest":
+        logger.info(
+            "Ingest HTTP request received: method=%s content_length=%s",
+            request.method,
+            request.headers.get("content-length", "unknown"),
+        )
+    response = await call_next(request)
+    if request.url.path == "/ingest":
+        logger.info("Ingest HTTP response sent: status=%s", response.status_code)
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
@@ -78,9 +92,12 @@ async def chat(payload: ChatRequest) -> dict:
 
 
 @app.post("/ingest")
-async def ingest(files: list[UploadFile] = File(...)) -> dict:
+async def ingest(request: Request) -> dict:
+    form = await request.form()
+    form_files = form.getlist("files")
+    files = [f for f in form_files if hasattr(f, "filename") and hasattr(f, "read")]
     if not files:
-        raise HTTPException(status_code=400, detail="No file uploaded")
+        raise HTTPException(status_code=400, detail="No file uploaded with form field 'files'")
 
     saved_paths: list[Path] = []
     svc = get_services()
