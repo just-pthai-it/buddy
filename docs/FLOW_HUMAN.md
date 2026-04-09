@@ -17,10 +17,14 @@ It has two main parts:
 
 - You upload one or more PDFs from the web UI (or CLI).
 - The app stores those files in its upload folder.
+- The app immediately creates ingest jobs and returns job ids.
+- UI shows a job list (`processing`, `completed`, `indexed`, `failed`) and refreshes by polling.
 
 ### 2) The app reads and structures the PDF
 
-- The app sends each PDF to Datalab Marker API to convert it into structured markdown.
+- The app sends each PDF to Datalab Marker API using saved `request_id` / `request_check_url`.
+- The UI polls backend job status endpoint, and backend polls Datalab job status.
+- When Datalab is done, backend stores markdown locally.
 - The output is broken into smaller pieces (chunks), each with metadata such as:
   - file name
   - page/section
@@ -64,6 +68,8 @@ It has two main parts:
 
 - If upload/index fails:
   - usually invalid PDF, Datalab API issue, or missing key.
+- If embedding hits rate limit:
+  - job moves to `waiting_retry` and retries automatically with backoff.
 - If chat answer has no evidence:
   - either documents were not indexed yet, or the question is not covered by uploaded content.
 - If Cohere key is missing:

@@ -7,7 +7,7 @@ If you want a simpler, non-technical version, see [docs/FLOW_HUMAN.md](docs/FLOW
 ## 1) Components and responsibilities
 
 - `api.py`
-  - HTTP entrypoints for UI, chat, ingest, and citation lookup.
+  - HTTP entrypoints for UI, chat, ingest submit, ingest job polling, and citation lookup.
 - `service.py`
   - Builds all services once (`build_services`) and wires dependencies.
   - Handles ingest orchestration (`ingest_files`).
@@ -38,16 +38,23 @@ If you want a simpler, non-technical version, see [docs/FLOW_HUMAN.md](docs/FLOW
 Entry points:
 
 - `POST /ingest` (multipart `files`)
+- `GET /ingest/jobs`
+- `POST /ingest/jobs/refresh`
 - CLI `vna-ingest <pdfs...>`
 
 Flow per batch:
 
 1. API saves uploaded files under:
    - `UPLOADS_DIR/<timestamp>/file.pdf`
-2. `AppServices.ingest_files(pdf_paths)` is called.
+2. `AppServices.submit_ingest_jobs(pdf_paths)` is called.
 3. For each PDF:
-   - `_run_datalab_marker(...)` submits PDF to Datalab Marker API and polls completion.
-   - Persists returned markdown under `DATA_DIR/marker_output/<file-stem>/`.
+   - submit to Datalab Marker API.
+   - persist job metadata (`request_id`, `request_check_url`, status) into `INGEST_JOBS_PATH`.
+4. UI reads jobs from `GET /ingest/jobs`.
+5. If active jobs exist, UI triggers `POST /ingest/jobs/refresh`.
+6. During refresh:
+   - app polls Datalab for each processing job.
+   - when complete, persists markdown under `DATA_DIR/marker_output/<file-stem>/`.
    - `_parse_markdown_blocks(...)` creates block records:
      - `text`, `source_file`, `page`, `section`, `block_type`, `anchor`
    - `_enrich_image_blocks(...)`:
@@ -55,15 +62,16 @@ Flow per batch:
      - append `[image_analysis]` section into block text
    - `_chunk_blocks(...)` creates final chunks with overlap:
      - stable fields: `chunk_id`, `text`, `source_file`, `page`, `section`, `anchor`, `block_type`
-4. Merge new chunks with existing cache (unless recreate mode).
-5. `GeminiService.embed_texts(...)` embeds all chunk texts.
-6. `QdrantVectorStore.upsert_chunks(...)` writes vectors + payload.
-7. Save full chunk cache to `INDEX_CACHE_PATH`.
-8. `DocumentRAGAgent.refresh_from_cache()` rebuilds BM25 index.
+7. Merge new chunks with existing cache (unless recreate mode).
+8. `GeminiService.embed_texts(...)` embeds only changed/new chunks.
+9. `QdrantVectorStore.upsert_chunks(...)` writes vectors + payload.
+10. Save full chunk cache to `INDEX_CACHE_PATH`.
+11. `DocumentRAGAgent.refresh_from_cache()` rebuilds BM25 index.
+12. Mark job as `indexed` (or `failed`).
 
-Result payload:
+Submit payload:
 
-- `files`, `chunks_indexed`, `chunks_total`, `collection`
+- `status=accepted`, `jobs[]`
 
 ## 4) Chat flow (user query -> answer)
 

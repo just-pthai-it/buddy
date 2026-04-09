@@ -5,6 +5,8 @@ const messageInput = document.getElementById("message");
 const ingestForm = document.getElementById("ingest-form");
 const pdfInput = document.getElementById("pdf-files");
 const ingestResult = document.getElementById("ingest-result");
+const ingestJobs = document.getElementById("ingest-jobs");
+let latestJobs = [];
 
 function appendMessage(role, text, citations = [], trace = null) {
   const wrapper = document.createElement("div");
@@ -80,8 +82,69 @@ ingestForm.addEventListener("submit", async (e) => {
   const formData = new FormData();
   Array.from(files).forEach((f) => formData.append("files", f));
 
-  ingestResult.textContent = "Dang ingest...";
+  ingestResult.textContent = "Dang submit ingest jobs...";
   const resp = await fetch("/ingest", { method: "POST", body: formData });
   const text = await resp.text();
   ingestResult.textContent = text;
+  await refreshIngestJobs(true);
 });
+
+function summarizeJob(job) {
+  const parts = [
+    `file=${job.source_file || "-"}`,
+    `status=${job.status || "-"}`,
+    `remote=${job.remote_status || "-"}`,
+  ];
+  if (job.created_at) parts.push(`uploaded_at=${job.created_at}`);
+  if (job.updated_at) parts.push(`updated_at=${job.updated_at}`);
+  if (job.request_id) parts.push(`request_id=${job.request_id}`);
+  if (job.poll_count !== undefined) parts.push(`poll_count=${job.poll_count}`);
+  if (job.retry_count !== undefined) parts.push(`retry_count=${job.retry_count}`);
+  if (job.next_retry_at) parts.push(`next_retry_at=${job.next_retry_at}`);
+  if (job.chunks_indexed) parts.push(`chunks_indexed=${job.chunks_indexed}`);
+  if (job.error) parts.push(`error=${job.error}`);
+  return parts.join(" | ");
+}
+
+function renderIngestJobs(jobs) {
+  latestJobs = jobs || [];
+  if (!jobs || jobs.length === 0) {
+    ingestJobs.textContent = "No jobs yet.";
+    return;
+  }
+  const lines = jobs.map((j) => summarizeJob(j));
+  ingestJobs.textContent = lines.join("\n");
+}
+
+async function refreshIngestJobs(refresh = true) {
+  try {
+    const url = refresh ? "/ingest/jobs/refresh" : "/ingest/jobs";
+    const method = refresh ? "POST" : "GET";
+    const resp = await fetch(url, { method });
+    if (!resp.ok) {
+      ingestJobs.textContent = `Load jobs failed: HTTP ${resp.status}`;
+      return;
+    }
+    const data = await resp.json();
+    renderIngestJobs(data.jobs || []);
+  } catch (err) {
+    ingestJobs.textContent = `Load jobs failed: ${String(err)}`;
+  }
+}
+
+setInterval(() => {
+  const hasActive = latestJobs.some((j) => {
+    const s = String(j.status || "").toLowerCase();
+    if (s === "processing" || s === "completed" || s === "waiting_retry") return true;
+    const remote = String(j.remote_status || "").toLowerCase();
+    const retryableFailed =
+      s === "failed" &&
+      (remote === "complete" || remote === "completed" || remote === "success" || remote === "succeeded" || remote === "done") &&
+      !!j.markdown_path &&
+      Number(j.chunks_indexed || 0) === 0;
+    return retryableFailed;
+  });
+  refreshIngestJobs(hasActive);
+}, 3000);
+
+refreshIngestJobs(false);

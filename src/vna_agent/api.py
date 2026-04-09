@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -55,6 +55,11 @@ def get_services():
 class ChatRequest(BaseModel):
     session_id: str
     message: str
+
+
+class ImportRequestJob(BaseModel):
+    request_id: str
+    source_file: str | None = None
 
 
 @app.middleware("http")
@@ -114,22 +119,67 @@ async def ingest(request: Request) -> dict:
         saved_paths.append(destination)
 
     try:
-        result = await run_in_threadpool(svc.ingest_files, saved_paths)
+        result = await run_in_threadpool(svc.submit_ingest_jobs, saved_paths)
+        jobs = result.get("jobs", [])
+        failed_count = sum(1 for j in jobs if str(j.get("status", "")).lower() == "failed")
+        submitted_count = int(result.get("submitted", 0))
         logger.info(
-            "Ingest completed: files=%s chunks_indexed=%s chunks_total=%s",
+            "Ingest jobs submitted: files=%s submitted=%s failed=%s",
             [p.name for p in saved_paths],
-            result.get("chunks_indexed"),
-            result.get("chunks_total"),
+            submitted_count,
+            failed_count,
         )
-        return {"status": "ok", **result}
+        if submitted_count > 0 and failed_count == submitted_count:
+            raise HTTPException(status_code=400, detail={"status": "failed", **result})
+        if failed_count > 0:
+            return {"status": "accepted_with_errors", **result}
+        return {"status": "accepted", **result}
     except GeminiRateLimitError as exc:
         logger.warning("Ingest failed due to Gemini rate-limit: %s", str(exc))
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ValueError as exc:
         logger.warning("Ingest rejected: %s", str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Ingest failed: %s", str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/ingest/jobs")
+async def ingest_jobs(refresh: bool = False) -> dict:
+    try:
+        jobs = await run_in_threadpool(get_services().get_ingest_jobs, refresh)
+        return {"jobs": jobs}
+    except Exception as exc:
+        logger.exception("Ingest jobs query failed: %s", str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/ingest/jobs/refresh")
+async def ingest_jobs_refresh() -> dict:
+    try:
+        jobs = await run_in_threadpool(get_services().refresh_and_get_ingest_jobs)
+        return {"jobs": jobs}
+    except Exception as exc:
+        logger.exception("Ingest jobs refresh failed: %s", str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/ingest/jobs/import-request")
+async def ingest_jobs_import_request(payload: ImportRequestJob) -> dict:
+    try:
+        result = await run_in_threadpool(
+            get_services().import_request_job,
+            payload.request_id,
+            payload.source_file,
+        )
+        return {"status": "accepted", **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Ingest job import failed: %s", str(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

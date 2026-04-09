@@ -30,7 +30,7 @@ class QdrantVectorStore:
 
     def upsert_chunks(self, chunks: list[ChunkRecord], vectors: list[list[float]]) -> None:
         points: list[PointStruct] = []
-        for idx, (chunk, vector) in enumerate(zip(chunks, vectors, strict=False)):
+        for chunk, vector in zip(chunks, vectors, strict=False):
             payload: dict[str, Any] = {
                 "chunk_id": chunk.chunk_id,
                 "text": chunk.text,
@@ -41,7 +41,8 @@ class QdrantVectorStore:
                 "block_type": chunk.block_type,
             }
             payload.update(chunk.meta)
-            points.append(PointStruct(id=idx, vector=vector, payload=payload))
+            # Use stable point id so repeated upserts update the same chunk.
+            points.append(PointStruct(id=chunk.chunk_id, vector=vector, payload=payload))
         if points:
             self.client.upsert(collection_name=self.config.qdrant_collection, points=points)
 

@@ -45,6 +45,150 @@ class MarkerIngestionService:
             chunks.extend(self._ingest_one(pdf_path))
         return chunks
 
+    def submit_pdf_job(self, pdf_path: Path) -> dict:
+        if not self.config.datalab_api_key:
+            raise RuntimeError("Missing DATALAB_API_KEY. Set it in .env before ingest.")
+        if pdf_path.suffix.lower() != ".pdf":
+            raise ValueError(f"Only PDF is supported in v1 pipeline: {pdf_path}")
+        if not pdf_path.exists():
+            raise FileNotFoundError(f"PDF not found: {pdf_path}")
+        _validate_pdf_file(pdf_path)
+
+        out_dir = self.config.data_dir / "marker_output" / pdf_path.stem
+        out_dir.mkdir(parents=True, exist_ok=True)
+        payload = _submit_datalab_marker(pdf_path=pdf_path, config=self.config)
+        normalized = _normalize_submit_payload(payload, self.config.datalab_base_url)
+        logger.info(
+            "Datalab job accepted: file=%s request_id=%s check_url=%s status=%s",
+            pdf_path.name,
+            normalized.get("request_id", ""),
+            normalized.get("request_check_url", ""),
+            normalized.get("remote_status", ""),
+        )
+        job = {
+            "source_file": pdf_path.name,
+            "pdf_path": str(pdf_path),
+            "out_dir": str(out_dir),
+            "request_id": normalized.get("request_id"),
+            "request_check_url": normalized.get("request_check_url"),
+            "remote_status": normalized.get("remote_status"),
+            "status": "processing",
+            "error": "",
+            "markdown_path": "",
+            "poll_count": 0,
+        }
+        if normalized.get("is_complete"):
+            markdown_path = _persist_marker_output(payload, pdf_path, out_dir)
+            job["status"] = "completed"
+            job["markdown_path"] = str(markdown_path)
+        if normalized.get("is_failed"):
+            job["status"] = "failed"
+            job["error"] = f"Datalab marker failed immediately: {payload}"
+        return job
+
+    def poll_pdf_job(self, job: dict) -> dict:
+        status = str(job.get("status", "")).lower()
+        if status in {"failed", "indexed"}:
+            return {}
+
+        check_url = str(job.get("request_check_url", "")).strip()
+        request_id = str(job.get("request_id", "")).strip()
+        if not check_url and request_id:
+            base_url = self.config.datalab_base_url.rstrip("/")
+            check_url = f"{base_url}/api/v1/marker/{request_id}"
+        if not check_url:
+            return {"status": "failed", "error": "Missing request_check_url and request_id for job polling."}
+
+        payload = _poll_datalab_once(check_url, self.config.datalab_api_key, self.config.datalab_request_timeout_seconds)
+        state = str(payload.get("status", "")).lower()
+        success = payload.get("success")
+        updates: dict = {
+            "remote_status": state or "unknown",
+            "poll_count": int(job.get("poll_count", 0)) + 1,
+        }
+        if state in FAILED_STATES or success is False:
+            updates["status"] = "failed"
+            updates["error"] = f"Datalab marker failed: {payload}"
+            return updates
+        if state in SUCCESS_STATES or success is True:
+            request_id = str(job.get("request_id", "")).strip()
+            source_file = str(job.get("source_file", "")).strip() or (
+                f"{request_id}.pdf" if request_id else "recovered.pdf"
+            )
+            pdf_path = Path(str(job.get("pdf_path", "")).strip() or source_file)
+            out_dir = Path(str(job.get("out_dir", "")))
+            if not out_dir.exists():
+                out_dir.mkdir(parents=True, exist_ok=True)
+            markdown_path = _persist_marker_output(payload, pdf_path, out_dir)
+            updates["status"] = "completed"
+            updates["markdown_path"] = str(markdown_path)
+            return updates
+        updates["status"] = "processing"
+        return updates
+
+    def resume_pdf_job(self, job: dict) -> dict:
+        """Resume jobs that finished Datalab ingest but were not indexed yet."""
+        markdown_path_raw = str(job.get("markdown_path", "")).strip()
+        if (
+            markdown_path_raw
+            and Path(markdown_path_raw).exists()
+            and Path(markdown_path_raw).name != ".md"
+        ):
+            return {
+                "status": "completed",
+                "error": "",
+                "remote_status": str(job.get("remote_status", "")).lower() or "complete",
+            }
+
+        check_url = _resolve_check_url(job, self.config.datalab_base_url)
+        if not check_url:
+            return {"status": "failed", "error": "Cannot resume job: missing request_id/request_check_url."}
+
+        payload = _poll_datalab_once(check_url, self.config.datalab_api_key, self.config.datalab_request_timeout_seconds)
+        state = str(payload.get("status", "")).lower()
+        success = payload.get("success")
+        updates: dict = {
+            "remote_status": state or "unknown",
+            "poll_count": int(job.get("poll_count", 0)) + 1,
+        }
+        if state in FAILED_STATES or success is False:
+            updates["status"] = "failed"
+            updates["error"] = f"Datalab marker failed: {payload}"
+            return updates
+        if state in SUCCESS_STATES or success is True:
+            request_id = str(job.get("request_id", "")).strip()
+            source_file = str(job.get("source_file", "")).strip() or (
+                f"{request_id}.pdf" if request_id else "recovered.pdf"
+            )
+            pdf_path = Path(str(job.get("pdf_path", "")).strip() or source_file)
+            out_dir_raw = str(job.get("out_dir", "")).strip()
+            out_dir = Path(out_dir_raw) if out_dir_raw else (self.config.data_dir / "marker_output" / pdf_path.stem)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            markdown_path = _persist_marker_output(payload, pdf_path, out_dir)
+            updates["status"] = "completed"
+            updates["markdown_path"] = str(markdown_path)
+            updates["out_dir"] = str(out_dir)
+            updates["error"] = ""
+            return updates
+        updates["status"] = "processing"
+        return updates
+
+    def chunks_from_job(self, job: dict) -> list[ChunkRecord]:
+        source_file = str(job.get("source_file") or "unknown.pdf")
+        markdown_path_raw = str(job.get("markdown_path", "")).strip()
+        if not markdown_path_raw:
+            raise RuntimeError("Job has no markdown_path yet.")
+        markdown_path = Path(markdown_path_raw)
+        if not markdown_path.exists():
+            raise FileNotFoundError(f"Markdown output missing for job: {markdown_path}")
+        blocks = _parse_markdown_blocks(markdown_path, source_file)
+        enriched = self._enrich_image_blocks(blocks, markdown_path.parent)
+        return _chunk_blocks(
+            enriched,
+            chunk_size=self.config.chunk_size,
+            chunk_overlap=self.config.chunk_overlap,
+        )
+
     def _ingest_one(self, pdf_path: Path) -> list[ChunkRecord]:
         if not self.config.datalab_api_key:
             raise RuntimeError("Missing DATALAB_API_KEY. Set it in .env before ingest.")
@@ -111,11 +255,26 @@ class MarkerIngestionService:
 
 
 def _run_datalab_marker(pdf_path: Path, out_dir: Path, config: AppConfig) -> Path:
+    payload = _submit_datalab_marker(pdf_path=pdf_path, config=config)
+
+    result_payload = _wait_for_datalab_result(
+        base_url=config.datalab_base_url.rstrip("/"),
+        submit_payload=payload,
+        headers={"X-Api-Key": config.datalab_api_key},
+        poll_interval=config.datalab_poll_interval_seconds,
+        max_polls=config.datalab_max_polls,
+        timeout_seconds=config.datalab_request_timeout_seconds,
+    )
+    markdown_path = _persist_marker_output(result_payload, pdf_path, out_dir)
+    logger.info("Datalab marker success: file=%s markdown=%s", pdf_path.name, str(markdown_path))
+    return markdown_path
+
+
+def _submit_datalab_marker(pdf_path: Path, config: AppConfig) -> dict:
     base_url = config.datalab_base_url.rstrip("/")
     submit_url = f"{base_url}/api/v1/marker"
     headers = {"X-Api-Key": config.datalab_api_key}
     data = {"output_format": "markdown", "mode": config.datalab_mode}
-
     logger.info("Datalab marker submit: url=%s file=%s mode=%s", submit_url, pdf_path.name, config.datalab_mode)
     with pdf_path.open("rb") as fp:
         response = requests.post(
@@ -126,26 +285,52 @@ def _run_datalab_marker(pdf_path: Path, out_dir: Path, config: AppConfig) -> Pat
             timeout=config.datalab_request_timeout_seconds,
         )
     _raise_for_http_error(response, "Datalab submit")
-    payload = response.json()
+    return response.json()
 
-    result_payload = _wait_for_datalab_result(
-        base_url=base_url,
-        submit_payload=payload,
-        headers=headers,
-        poll_interval=config.datalab_poll_interval_seconds,
-        max_polls=config.datalab_max_polls,
-        timeout_seconds=config.datalab_request_timeout_seconds,
-    )
-    markdown = _extract_markdown(result_payload)
+
+def _normalize_submit_payload(payload: dict, base_url: str) -> dict:
+    remote_status = str(payload.get("status", "")).lower()
+    request_id = payload.get("request_id") or payload.get("id") or ""
+    request_check_url = payload.get("request_check_url") or payload.get("check_url") or ""
+    if not request_check_url and request_id:
+        request_check_url = f"{base_url.rstrip('/')}/api/v1/marker/{request_id}"
+    if isinstance(request_check_url, str) and request_check_url and not request_check_url.startswith("http"):
+        request_check_url = urljoin(base_url.rstrip("/") + "/", request_check_url.lstrip("/"))
+    return {
+        "request_id": str(request_id),
+        "request_check_url": str(request_check_url),
+        "remote_status": remote_status or "submitted",
+        "is_complete": remote_status in SUCCESS_STATES,
+        "is_failed": remote_status in FAILED_STATES,
+    }
+
+
+def _persist_marker_output(payload: dict, pdf_path: Path, out_dir: Path) -> Path:
+    markdown = _extract_markdown(payload)
     if not markdown.strip():
         raise RuntimeError("Datalab marker returned empty markdown.")
-
     markdown_path = out_dir / f"{pdf_path.stem}.md"
     markdown_path.write_text(markdown, encoding="utf-8")
     metadata_path = out_dir / f"{pdf_path.stem}.datalab.json"
-    metadata_path.write_text(json.dumps(result_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    logger.info("Datalab marker success: file=%s markdown=%s", pdf_path.name, str(markdown_path))
+    metadata_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return markdown_path
+
+
+def _poll_datalab_once(check_url: str, api_key: str, timeout_seconds: int) -> dict:
+    headers = {"X-Api-Key": api_key}
+    response = requests.get(check_url, headers=headers, timeout=timeout_seconds)
+    _raise_for_http_error(response, "Datalab poll")
+    return response.json()
+
+
+def _resolve_check_url(job: dict, base_url: str) -> str:
+    check_url = str(job.get("request_check_url", "")).strip()
+    request_id = str(job.get("request_id", "")).strip()
+    if not check_url and request_id:
+        check_url = f"{base_url.rstrip('/')}/api/v1/marker/{request_id}"
+    if check_url and not check_url.startswith("http"):
+        check_url = urljoin(base_url.rstrip("/") + "/", check_url.lstrip("/"))
+    return check_url
 
 
 def _wait_for_datalab_result(

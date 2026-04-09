@@ -72,6 +72,7 @@ Main runtime keys:
 - `TOP_K_DENSE`, `TOP_K_BM25`, `TOP_K_RRF`, `TOP_K_RERANK`, `RRF_K`
 - `CHUNK_SIZE`, `CHUNK_OVERLAP`
 - `DATA_DIR`, `UPLOADS_DIR`, `INDEX_CACHE_PATH`
+- `INGEST_JOBS_PATH` (persisted async ingest job state)
 - `GEMINI_MAX_RETRIES`, `GEMINI_RETRY_BASE_SECONDS`, `GEMINI_RETRY_MAX_SECONDS`
 - `DATALAB_BASE_URL`, `DATALAB_MODE`
 - `DATALAB_POLL_INTERVAL_SECONDS`, `DATALAB_MAX_POLLS`, `DATALAB_REQUEST_TIMEOUT_SECONDS`
@@ -124,7 +125,8 @@ vna-web
 ### Option 1: Web UI
 
 - Open `http://localhost:8000`
-- Use `Upload & Index`
+- Use `Upload & Index` (request returns quickly and creates async ingest jobs)
+- Watch `Ingest Jobs` panel for `processing -> completed -> indexed` transition
 
 ### Option 2: CLI
 
@@ -135,9 +137,7 @@ vna-ingest path\to\doc1.pdf path\to\doc2.pdf
 Ingest result returns:
 
 - `files`
-- `chunks_indexed`
-- `chunks_total`
-- `collection`
+- `jobs[]` with `request_id`, `request_check_url`, status metadata
 
 Notes:
 
@@ -172,6 +172,11 @@ Response fields:
 - `pipeline_trace`
 
 `GET /source/{chunk_id}` returns citation metadata + chunk text.
+
+Ingest monitoring endpoint:
+
+- `GET /ingest/jobs` (read-only status)
+- `POST /ingest/jobs/refresh` (poll Datalab + progress processing/indexing)
 
 ## Useful commands
 
