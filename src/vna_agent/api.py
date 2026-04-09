@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
@@ -11,9 +13,22 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.requests import Request
 
+from .gemini_client import GeminiRateLimitError
 from .service import build_services, find_chunk_by_id
 
-BASE_DIR = Path(__file__).resolve().parents[2]
+def _resolve_project_dir() -> Path:
+    candidates = [
+        Path(__file__).resolve().parents[2],
+        Path.cwd(),
+        Path("/app"),
+    ]
+    for candidate in candidates:
+        if (candidate / "templates").exists() and (candidate / "static").exists():
+            return candidate
+    raise RuntimeError("Unable to resolve project directory containing templates/static")
+
+
+BASE_DIR = _resolve_project_dir()
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
 
@@ -27,6 +42,7 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 services = None
+logger = logging.getLogger("uvicorn.error")
 
 
 def get_services():
@@ -43,7 +59,11 @@ class ChatRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={},
+    )
 
 
 @app.post("/chat")
@@ -51,7 +71,10 @@ async def chat(payload: ChatRequest) -> dict:
     message = payload.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="Message is empty")
-    return get_services().orchestrator.chat(payload.session_id, message)
+    try:
+        return get_services().orchestrator.chat(payload.session_id, message)
+    except GeminiRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
 @app.post("/ingest")
@@ -63,6 +86,7 @@ async def ingest(files: list[UploadFile] = File(...)) -> dict:
     svc = get_services()
     batch_dir = svc.config.uploads_dir / time.strftime("%Y%m%d-%H%M%S")
     batch_dir.mkdir(parents=True, exist_ok=True)
+    logger.info("Ingest started: files=%s batch_dir=%s", [f.filename for f in files], str(batch_dir))
 
     for file in files:
         name = Path(file.filename or "upload.pdf").name
@@ -73,9 +97,22 @@ async def ingest(files: list[UploadFile] = File(...)) -> dict:
         saved_paths.append(destination)
 
     try:
-        result = svc.ingest_files(saved_paths)
+        result = await run_in_threadpool(svc.ingest_files, saved_paths)
+        logger.info(
+            "Ingest completed: files=%s chunks_indexed=%s chunks_total=%s",
+            [p.name for p in saved_paths],
+            result.get("chunks_indexed"),
+            result.get("chunks_total"),
+        )
         return {"status": "ok", **result}
+    except GeminiRateLimitError as exc:
+        logger.warning("Ingest failed due to Gemini rate-limit: %s", str(exc))
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:
+        logger.warning("Ingest rejected: %s", str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        logger.exception("Ingest failed: %s", str(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

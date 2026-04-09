@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+import fitz
 
 from .config import AppConfig
 from .gemini_client import GeminiService
@@ -12,6 +16,8 @@ from .types import ChunkRecord
 IMAGE_PATTERN = re.compile(r"!\[(?P<alt>[^\]]*)\]\((?P<path>[^)]+)\)")
 HEADER_PATTERN = re.compile(r"^(#{1,6})\s+(.*)$")
 PAGE_PATTERN = re.compile(r"page\s*[:#-]?\s*(\d+)", flags=re.IGNORECASE)
+logger = logging.getLogger("uvicorn.error")
+MARKER_LOCK = threading.Lock()
 
 
 @dataclass
@@ -41,10 +47,15 @@ class MarkerIngestionService:
             raise ValueError(f"Only PDF is supported in v1 marker pipeline: {pdf_path}")
         if not pdf_path.exists():
             raise FileNotFoundError(f"PDF not found: {pdf_path}")
+        _validate_pdf_file(pdf_path)
 
         marker_out = self.config.data_dir / "marker_output" / pdf_path.stem
         marker_out.mkdir(parents=True, exist_ok=True)
-        markdown_path = _run_marker(pdf_path, marker_out)
+        markdown_path = _run_marker(
+            pdf_path,
+            marker_out,
+            timeout_seconds=self.config.marker_timeout_seconds,
+        )
         blocks = _parse_markdown_blocks(markdown_path, pdf_path.name)
         enriched = self._enrich_image_blocks(blocks, markdown_path.parent)
         return _chunk_blocks(
@@ -94,7 +105,7 @@ class MarkerIngestionService:
         return out
 
 
-def _run_marker(pdf_path: Path, out_dir: Path) -> Path:
+def _run_marker(pdf_path: Path, out_dir: Path, timeout_seconds: int) -> Path:
     candidates = [
         ["marker_single", str(pdf_path), "--output_dir", str(out_dir), "--output_format", "markdown"],
         ["marker_single", str(pdf_path), str(out_dir)],
@@ -102,16 +113,44 @@ def _run_marker(pdf_path: Path, out_dir: Path) -> Path:
     last_error = ""
     for cmd in candidates:
         try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            with MARKER_LOCK:
+                logger.info(
+                    "Marker command start: pdf=%s timeout=%ss cmd=%s",
+                    str(pdf_path),
+                    timeout_seconds,
+                    " ".join(cmd),
+                )
+                # Avoid capture_output so marker progress/errors are visible in container logs.
+                subprocess.run(cmd, check=True, timeout=timeout_seconds)
             md_files = sorted(out_dir.rglob("*.md"))
             if md_files:
+                logger.info("Marker command success: pdf=%s markdown=%s", str(pdf_path), str(md_files[0]))
                 return md_files[0]
+            logger.warning("Marker command finished but no markdown found: out_dir=%s", str(out_dir))
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("Marker timeout: cmd=%s timeout=%ss", " ".join(cmd), timeout_seconds)
+            last_error = (
+                f"marker timeout after {timeout_seconds}s for file {pdf_path.name}. "
+                "Try a smaller PDF or increase MARKER_TIMEOUT_SECONDS."
+            )
         except Exception as exc:
+            logger.warning("Marker command failed: cmd=%s error=%s", " ".join(cmd), str(exc))
             last_error = str(exc)
     raise RuntimeError(
         "Marker parsing failed. Ensure marker-pdf is installed and CLI `marker_single` is available. "
         f"Last error: {last_error}"
     )
+
+
+def _validate_pdf_file(pdf_path: Path) -> None:
+    try:
+        with fitz.open(pdf_path):
+            pass
+    except Exception as exc:
+        raise ValueError(
+            f"Invalid or corrupted PDF file: {pdf_path.name}. "
+            "Please open/export the file again and re-upload."
+        ) from exc
 
 
 def _parse_markdown_blocks(markdown_path: Path, source_file: str) -> list[ParsedBlock]:

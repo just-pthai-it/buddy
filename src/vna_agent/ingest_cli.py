@@ -6,6 +6,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .gemini_client import GeminiRateLimitError
 from .service import build_services
 
 
@@ -20,5 +21,9 @@ def main() -> None:
     args = parse_args()
     paths = [Path(p).resolve() for p in args.pdfs]
     services = build_services()
-    result = services.ingest_files(paths)
+    try:
+        result = services.ingest_files(paths)
+    except GeminiRateLimitError as exc:
+        print(f"Ingest error: {exc}")
+        raise SystemExit(1) from exc
     print(json.dumps(result, ensure_ascii=False, indent=2))

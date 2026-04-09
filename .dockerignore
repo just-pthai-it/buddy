@@ -8,3 +8,6 @@ __pycache__/
 .gitignore
 .env
 *.ipynb
+data/uploads/
+data/index/
+data/marker_output/

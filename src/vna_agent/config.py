@@ -11,6 +11,10 @@ class AppConfig:
     gemini_chat_model: str
     gemini_embedding_model: str
     gemini_vision_model: str
+    gemini_max_retries: int
+    gemini_retry_base_seconds: float
+    gemini_retry_max_seconds: float
+    marker_timeout_seconds: int
     cohere_api_key: str
     cohere_rerank_model: str
     qdrant_host: str
@@ -44,6 +48,10 @@ class AppConfig:
             gemini_chat_model=os.getenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash"),
             gemini_embedding_model=os.getenv("GEMINI_EMBED_MODEL", "models/gemini-embedding-001"),
             gemini_vision_model=os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash"),
+            gemini_max_retries=int(os.getenv("GEMINI_MAX_RETRIES", "4")),
+            gemini_retry_base_seconds=float(os.getenv("GEMINI_RETRY_BASE_SECONDS", "1.0")),
+            gemini_retry_max_seconds=float(os.getenv("GEMINI_RETRY_MAX_SECONDS", "20.0")),
+            marker_timeout_seconds=int(os.getenv("MARKER_TIMEOUT_SECONDS", "1800")),
             cohere_api_key=os.getenv("COHERE_API_KEY", "").strip(),
             cohere_rerank_model=os.getenv("COHERE_RERANK_MODEL", "rerank-v3.5"),
             qdrant_host=os.getenv("QDRANT_HOST", "localhost"),

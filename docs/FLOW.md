@@ -133,3 +133,4 @@ RAG sub-flow:
 - Missing `marker_single` -> ingest fails with marker CLI error.
 - Invalid Qdrant host/port -> dense retrieval/upsert fails.
 - Empty index cache + empty collection -> likely `insufficient` evidence.
+- Gemini 429/quota: client retries with exponential backoff, then surfaces explicit rate-limit error.

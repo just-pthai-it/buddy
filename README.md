@@ -44,7 +44,7 @@ For full internal flow, see [docs/FLOW.md](docs/FLOW.md).
 
 - Python `>=3.10`
 - Docker Desktop (for local Qdrant and/or app container)
-- Marker CLI available as `marker_single` (required for PDF ingestion)
+- Marker CLI available as `marker_single` (required for PDF ingestion; included in Docker image)
 - Gemini API key (`GEMINI_API_KEY`)
 - Cohere API key optional (`COHERE_API_KEY`)
 
@@ -70,11 +70,23 @@ Main runtime keys:
 - `TOP_K_DENSE`, `TOP_K_BM25`, `TOP_K_RRF`, `TOP_K_RERANK`, `RRF_K`
 - `CHUNK_SIZE`, `CHUNK_OVERLAP`
 - `DATA_DIR`, `UPLOADS_DIR`, `INDEX_CACHE_PATH`
+- `GEMINI_MAX_RETRIES`, `GEMINI_RETRY_BASE_SECONDS`, `GEMINI_RETRY_MAX_SECONDS`
+- `MARKER_TIMEOUT_SECONDS`
 
 ## Run with Docker (recommended)
 
 ```bash
 docker compose up --build
+```
+
+`docker-compose.yml` enables build-time Marker warmup (`PREFETCH_MARKER_MODELS=true`) so first ingest is faster.
+Tradeoff: image build is longer and resulting image is larger.
+
+Disable warmup for faster image build:
+
+```bash
+docker compose build --build-arg PREFETCH_MARKER_MODELS=false vna-app
+docker compose up -d
 ```
 
 Services:
@@ -129,6 +141,12 @@ Ingest result returns:
 - `chunks_total`
 - `collection`
 
+Notes:
+
+- First Marker run in Docker can be slow because OCR/model assets may download.
+- Ingest progress/errors are written to container logs (`docker compose logs -f vna-app`).
+- If a file is not a valid PDF, ingest now returns HTTP `400` with a clear message (`Invalid or corrupted PDF file`).
+
 ## Chat usage
 
 ### Web UI
@@ -170,3 +188,12 @@ vna-agent-cli
 ```bash
 vna-agent-cli --query "Noi dung tai lieu nay la gi?"
 ```
+
+## Rate limit handling (Gemini free tier)
+
+- Gemini calls use exponential backoff with jitter.
+- On repeated 429/quota errors, API returns HTTP `429` with a clear message.
+- Tune retry behavior using:
+  - `GEMINI_MAX_RETRIES`
+  - `GEMINI_RETRY_BASE_SECONDS`
+  - `GEMINI_RETRY_MAX_SECONDS`

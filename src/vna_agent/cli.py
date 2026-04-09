@@ -5,6 +5,7 @@ import json
 
 from dotenv import load_dotenv
 
+from .gemini_client import GeminiRateLimitError
 from .service import build_services
 
 
@@ -21,7 +22,11 @@ def main() -> None:
     services = build_services()
 
     if args.query:
-        resp = services.orchestrator.chat(args.session_id, args.query)
+        try:
+            resp = services.orchestrator.chat(args.session_id, args.query)
+        except GeminiRateLimitError as exc:
+            print(f"Agent: {exc}")
+            return
         print(json.dumps(resp, ensure_ascii=False, indent=2))
         return
 
@@ -32,7 +37,11 @@ def main() -> None:
             continue
         if msg.lower() in {"exit", "quit"}:
             break
-        resp = services.orchestrator.chat(args.session_id, msg)
+        try:
+            resp = services.orchestrator.chat(args.session_id, msg)
+        except GeminiRateLimitError as exc:
+            print(f"Agent: {exc}")
+            continue
         print(f"Agent: {resp['answer_text']}")
         if resp["citations"]:
             print("Citations:")
