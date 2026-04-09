@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from qdrant_client import QdrantClient
@@ -41,8 +42,9 @@ class QdrantVectorStore:
                 "block_type": chunk.block_type,
             }
             payload.update(chunk.meta)
-            # Use stable point id so repeated upserts update the same chunk.
-            points.append(PointStruct(id=chunk.chunk_id, vector=vector, payload=payload))
+            # Qdrant point ids must be unsigned int or UUID. We map chunk_id -> stable UUID.
+            point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, chunk.chunk_id))
+            points.append(PointStruct(id=point_id, vector=vector, payload=payload))
         if points:
             self.client.upsert(collection_name=self.config.qdrant_collection, points=points)
 
