@@ -7,6 +7,7 @@ const pdfInput = document.getElementById("pdf-files");
 const ingestResult = document.getElementById("ingest-result");
 const ingestJobs = document.getElementById("ingest-jobs");
 let latestJobs = [];
+const showTrace = new URLSearchParams(window.location.search).get("debug_trace") === "1";
 
 function appendMessage(role, text, citations = [], trace = null) {
   const wrapper = document.createElement("div");
@@ -37,7 +38,7 @@ function appendMessage(role, text, citations = [], trace = null) {
     wrapper.appendChild(citationDiv);
   }
 
-  if (trace) {
+  if (showTrace && trace) {
     const traceEl = document.createElement("div");
     traceEl.className = "trace";
     traceEl.textContent = `intent=${trace.intent} route=${trace.route} mode=${trace.mode || "-"}`;

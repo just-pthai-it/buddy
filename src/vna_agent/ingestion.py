@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -311,6 +312,7 @@ def _persist_marker_output(payload: dict, pdf_path: Path, out_dir: Path) -> Path
         raise RuntimeError("Datalab marker returned empty markdown.")
     markdown_path = out_dir / f"{pdf_path.stem}.md"
     markdown_path.write_text(markdown, encoding="utf-8")
+    _persist_marker_images(payload, out_dir)
     metadata_path = out_dir / f"{pdf_path.stem}.datalab.json"
     metadata_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return markdown_path
@@ -394,6 +396,23 @@ def _extract_markdown(payload: dict) -> str:
         if isinstance(value, str) and value.strip():
             return value
     return ""
+
+
+def _persist_marker_images(payload: dict, out_dir: Path) -> None:
+    images = payload.get("images")
+    if not isinstance(images, dict) or not images:
+        return
+    for name, b64_data in images.items():
+        if not isinstance(name, str) or not isinstance(b64_data, str):
+            continue
+        safe_name = Path(name).name
+        if not safe_name:
+            continue
+        try:
+            data = base64.b64decode(b64_data, validate=False)
+        except Exception:
+            continue
+        (out_dir / safe_name).write_bytes(data)
 
 
 def _validate_pdf_file(pdf_path: Path) -> None:

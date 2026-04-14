@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -31,6 +32,8 @@ def _resolve_project_dir() -> Path:
 BASE_DIR = _resolve_project_dir()
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
+DATA_DIR = BASE_DIR / "data"
+IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 
 app = FastAPI(title="VNA Multi-Agent POC")
 app.add_middleware(
@@ -40,6 +43,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if DATA_DIR.exists():
+    app.mount("/artifacts", StaticFiles(directory=DATA_DIR), name="artifacts")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 services = None
 logger = logging.getLogger("uvicorn.error")
@@ -188,6 +193,15 @@ async def source(chunk_id: str) -> dict:
     chunk = find_chunk_by_id(get_services().config.index_cache_path, chunk_id)
     if not chunk:
         raise HTTPException(status_code=404, detail="Chunk not found")
+    image_ref = None
+    image_url = None
+    match = IMAGE_PATTERN.search(chunk.text or "")
+    if match:
+        image_ref = Path(match.group(1)).name
+        doc_stem = Path(chunk.source_file).stem
+        image_path = get_services().config.data_dir / "marker_output" / doc_stem / image_ref
+        if image_path.exists():
+            image_url = f"/artifacts/marker_output/{doc_stem}/{image_ref}"
     return {
         "chunk_id": chunk.chunk_id,
         "source_file": chunk.source_file,
@@ -196,4 +210,6 @@ async def source(chunk_id: str) -> dict:
         "anchor": chunk.anchor,
         "block_type": chunk.block_type,
         "text": chunk.text,
+        "image_ref": image_ref,
+        "image_url": image_url,
     }
